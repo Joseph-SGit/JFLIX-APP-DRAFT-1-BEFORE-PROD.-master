@@ -1,0 +1,19 @@
+@tailwind base;
+@tailwind components;
+@tailwind utilities;
+
+/* You can keep your custom body styles below */
+body {
+  background-color: #141414;
+  color: white;
+  margin: 0; /* detailed reset */
+}
+
+header {
+  -webkit-app-region: drag;
+}
+
+/* Important: Make form elements & buttons inside the header clickable */
+header button, header a, header input, header select, header .cursor-pointer {
+  -webkit-app-region: no-drag;
+}
