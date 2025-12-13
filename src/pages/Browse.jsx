@@ -2,11 +2,7 @@ import React, { useEffect, useState, useRef, useLayoutEffect } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import axios from 'axios';
 
-// --- CONFIG ---
-const API_KEY = import.meta.env.VITE_TMDB_API_KEY;
-const BASE_URL = import.meta.env.VITE_TMDB_BASE_URL;
-const IMG_URL = import.meta.env.VITE_IMAGE_BASE_URL;
-const IMG_URL_SMALL = "https://image.tmdb.org/t/p/w500";
+import { API_KEY, BASE_URL, IMG_URL, IMG_URL_SMALL } from '../utils/config';
 
 // --- CSS INJECTION ---
 const globalStyles = `
@@ -45,7 +41,7 @@ const NavLink = ({ to, label }) => {
 };
 
 // --- ROW COMPONENT ---
-const Row = ({ title, fetchUrl, data, onMovieClick, loop = true, showPlayOverlay = false, isContinueWatching = false, onRemove }) => {
+const Row = ({ title, fetchUrl, data, onMovieClick, loop = true, showPlayOverlay = false, isContinueWatching = false, onRemove, randomize = false }) => {
     const [movies, setMovies] = useState([]);
     const rowRef = useRef(null);
     const hasScrolledRef = useRef(false);
@@ -76,9 +72,25 @@ const Row = ({ title, fetchUrl, data, onMovieClick, loop = true, showPlayOverlay
                     return u.includes('?') ? `${u}&page=${p}` : `${u}?page=${p}`;
                 };
 
+                let p1 = 1;
+                let p2 = 2;
+
+                if (randomize) {
+                    // Import dynamically or assume it's available if imported at top
+                    // We'll use dynamic import to avoid top-level changes or assume the user added the import
+                    // Ideally we should import at top, but for this tool usage let's use the helper
+                    const { getStableRandomPage } = await import('../utils/randomSession');
+                    // Use fetchUrl + title as key to be unique enough
+                    const uniqueKey = `${fetchUrl}_${title}`;
+                    // Get a random start page (1 to 5)
+                    const offset = getStableRandomPage(uniqueKey, 5) - 1; // 0 to 4
+                    p1 = 1 + offset;
+                    p2 = 2 + offset;
+                }
+
                 const [req1, req2] = await Promise.all([
-                    axios.get(getUrl(fetchUrl, 1)),
-                    axios.get(getUrl(fetchUrl, 2))
+                    axios.get(getUrl(fetchUrl, p1)),
+                    axios.get(getUrl(fetchUrl, p2))
                 ]);
 
                 if (isActive) {
@@ -106,7 +118,7 @@ const Row = ({ title, fetchUrl, data, onMovieClick, loop = true, showPlayOverlay
         return () => {
             isActive = false;
         };
-    }, [fetchUrl, data, loop]);
+    }, [fetchUrl, data, loop, title, randomize]);
 
     // --- INITIAL "PEEK" ALIGNMENT ---
     useLayoutEffect(() => {
@@ -121,13 +133,13 @@ const Row = ({ title, fetchUrl, data, onMovieClick, loop = true, showPlayOverlay
             rowRef.current.scrollLeft = initialScroll;
             hasScrolledRef.current = true;
         } else if (!hasScrolledRef.current && movies.length > 0 && rowRef.current && !loop && isContinueWatching) {
-             // For Continue Watching (non-looping), ensure we start at 0 or offset if needed.
-             // The user wants the first poster to be to the right of the < button.
-             // The arrow is absolute positioned left-0 w-12.
-             // So we need padding-left on the container or scroll offset.
-             // We'll handle this via CSS in the render, but we can also reset scroll here.
-             rowRef.current.scrollLeft = 0;
-             hasScrolledRef.current = true;
+            // For Continue Watching (non-looping), ensure we start at 0 or offset if needed.
+            // The user wants the first poster to be to the right of the < button.
+            // The arrow is absolute positioned left-0 w-12.
+            // So we need padding-left on the container or scroll offset.
+            // We'll handle this via CSS in the render, but we can also reset scroll here.
+            rowRef.current.scrollLeft = 0;
+            hasScrolledRef.current = true;
         }
     }, [movies, loop, isContinueWatching]);
 
@@ -303,6 +315,9 @@ const Browse = ({ onOpenModal }) => {
                 // Fallback: If not enough recommendations, fill with popular items from diverse genres to ensure we have 30
                 if (recs.length < 30) {
                     try {
+                        const { getStableRandomPage } = await import('../utils/randomSession');
+                        const randomPage = getStableRandomPage('foryou_fallback_recs', 5);
+
                         const genresToFetch = [28, 35, 18, 878]; // Action, Comedy, Drama, Sci-Fi
                         const extraPromises = genresToFetch.map(g =>
                             axios.get(`${BASE_URL}/discover/movie`, {
@@ -310,7 +325,7 @@ const Browse = ({ onOpenModal }) => {
                                     api_key: API_KEY,
                                     with_genres: g,
                                     sort_by: 'popularity.desc',
-                                    page: 1,
+                                    page: randomPage,
                                     'vote_count.gte': 100
                                 }
                             })
@@ -518,7 +533,7 @@ const Browse = ({ onOpenModal }) => {
 
             <div className="pb-10 -mt-16 relative z-20">
                 <Row title="Trending Now" fetchUrl={requests.trendingNow} onMovieClick={onOpenModal} />
-                
+
                 {continueWatching.length > 0 && (
                     <Row
                         title="Continue Watching"
@@ -534,8 +549,8 @@ const Browse = ({ onOpenModal }) => {
                     <Row title="Recommended for You" data={recommendations} onMovieClick={onOpenModal} />
                 )}
 
-                <Row title="Best Movies" fetchUrl={requests.bestMovies} onMovieClick={onOpenModal} />
-                <Row title="Best Shows" fetchUrl={requests.topRatedTV} onMovieClick={onOpenModal} />
+                <Row title="Best Movies" fetchUrl={requests.bestMovies} onMovieClick={onOpenModal} randomize={true} />
+                <Row title="Best Shows" fetchUrl={requests.topRatedTV} onMovieClick={onOpenModal} randomize={true} />
 
                 {myListItems.length > 0 && (
                     <Row title="Recently Added Lists" data={myListItems} onMovieClick={onOpenModal} />

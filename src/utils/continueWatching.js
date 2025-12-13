@@ -24,9 +24,9 @@ export const saveToContinueWatching = (profileId, item) => {
         // Add to front
         userList.unshift(item);
 
-        // Limit to 30
-        if (userList.length > 30) {
-            userList = userList.slice(0, 30);
+        // Limit to 15
+        if (userList.length > 15) {
+            userList = userList.slice(0, 15);
         }
 
         allData[profileId] = userList;
@@ -56,3 +56,4 @@ export const removeFromContinueWatching = (profileId, movieId) => {
         console.error("Error removing from continue watching:", e);
     }
 };
+

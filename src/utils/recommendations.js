@@ -1,7 +1,6 @@
 import axios from 'axios';
 
-const API_KEY = import.meta.env.VITE_TMDB_API_KEY;
-const BASE_URL = import.meta.env.VITE_TMDB_BASE_URL;
+import { API_KEY, BASE_URL } from './config';
 
 // Load master profile from localStorage
 export const loadMasterProfile = (profileId) => {
@@ -197,6 +196,10 @@ export const generateRecommendations = async (profileId) => {
         .slice(0, 5)
         .map(([id]) => id);
 
+    // Get Keywords
+    const likedKeywords = (profile.likedKeywords || []).map(k => k.id);
+    const dislikedKeywords = (profile.dislikedKeywords || []).map(k => k.id);
+
     if (sortedGenres.length === 0) {
         return [];
     }
@@ -205,18 +208,39 @@ export const generateRecommendations = async (profileId) => {
         // Fetch recommendations from TMDB
         const genreString = sortedGenres.join(',');
 
+        // API Params
+        const params = {
+            api_key: API_KEY,
+            with_genres: genreString,
+            sort_by: 'popularity.desc',
+            'vote_average.gte': 6,
+            'vote_count.gte': 100,
+            language: localStorage.getItem('jflix_config_language') || 'en-US'
+        };
+
+        // Add Keywords to Params
+        // with_keywords can be comma (AND) or pipe (OR). We want recommended items to contain AT LEAST ONE of the liked keywords if possible.
+        // BUT strict filtering might result in zero results if the intersection is too small.
+        // Better strategy: Don't force 'with_keywords' unless user really wants it. 
+        // OR: Use 'without_keywords' to strictly exclude.
+        if (dislikedKeywords.length > 0) {
+            params.without_keywords = dislikedKeywords.join(',');
+        }
+
+        // Strategy for Liked Keywords:
+        // We can pass them as 'with_keywords' (OR logic) but checking genreString AND keywords might be too restrictive?
+        // Let's try adding them with OR logic.
+        // Actually, let's keep it simple: Exclude disliked, but don't force liked because we primarily filter by Genre.
+        // IF we use 'with_keywords', it acts as an intersection with 'with_genres'.
+        // Let's rely on scoring/sorting if we had keyword data, but we don't.
+        // So relying on `without_keywords` is critical for 'dislike'.
+        // For 'like', maybe we can do a separate fetch? 
+        // For now, let's just add the exclusion logic.
+
         // Fetch multiple pages to get more candidates
         const promises = [1, 2, 3].map(page =>
             axios.get(`${BASE_URL}/discover/movie`, {
-                params: {
-                    api_key: API_KEY,
-                    with_genres: genreString,
-                    sort_by: 'popularity.desc',
-                    'vote_average.gte': 6,
-                    'vote_count.gte': 100,
-                    page: page,
-                    language: 'en-US'
-                }
+                params: { ...params, page }
             })
         );
 

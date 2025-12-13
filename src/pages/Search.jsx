@@ -1,10 +1,9 @@
 import React, { useState, useEffect } from 'react';
 import { useNavigate, Link, useLocation } from 'react-router-dom';
 import axios from 'axios';
+import Fuse from 'fuse.js';
 
-const API_KEY = import.meta.env.VITE_TMDB_API_KEY;
-const BASE_URL = import.meta.env.VITE_TMDB_BASE_URL;
-const IMG_URL_SMALL = "https://image.tmdb.org/t/p/w500";
+import { API_KEY, BASE_URL, IMG_URL_SMALL } from '../utils/config';
 
 // --- CSS INJECTION FOR THIS PAGE ---
 const searchStyles = `
@@ -87,33 +86,6 @@ const extractEntities = (query) => {
     return { cleanQuery, detectedYear, detectedGenre };
 };
 
-const calculateScore = (item, query) => {
-    let score = 0;
-    const lowerTitle = (item.title || item.name || '').toLowerCase();
-    const lowerQuery = query.toLowerCase();
-
-    if (lowerTitle === lowerQuery) score += 35;
-    else if (lowerTitle.startsWith(lowerQuery)) score += 25;
-    else if (lowerTitle.includes(lowerQuery)) score += 15;
-
-    const popScore = Math.min(item.popularity || 0, 300) / 300;
-    score += popScore * 35;
-
-    const revenue = item.revenue || 0;
-    const revScore = Math.min(revenue, 1000000000) / 1000000000;
-    score += revScore * 20;
-
-    const dateStr = item.release_date || item.first_air_date;
-    if (dateStr) {
-        const year = parseInt(dateStr.split('-')[0]);
-        const currentYear = new Date().getFullYear();
-        if (year === currentYear) score += 10;
-        else if (year > currentYear - 5) score += 5;
-    }
-
-    return score;
-};
-
 const Search = ({ onOpenModal }) => {
     const navigate = useNavigate();
     const [query, setQuery] = useState(() => sessionStorage.getItem('jflix_search_query') || '');
@@ -165,30 +137,26 @@ const Search = ({ onOpenModal }) => {
     useEffect(() => {
         const performSearch = async () => {
             setIsLoading(true);
-            setCollections([]); // Clear collections in advanced mode to focus on grid results
+            setCollections([]);
             setRelated([]);
-            setNextPage(4); // Reset pagination
+            setNextPage(6);
 
             try {
                 let fetchedResults = [];
 
-                // --- SCENARIO A: TEXT SEARCH (Client-side filtering) ---
                 if (query.trim().length > 0) {
                     const { cleanQuery, detectedYear } = extractEntities(query);
-                    // Use detected year from text if explicit year filter is not set
                     const yearToUse = selectedYear || detectedYear;
-
                     const endpoint = searchType === 'multi' ? 'multi' : searchType;
 
-                    // Fetch 3 pages to get ~60 results
-                    const pagePromises = [1, 2, 3].map(page =>
+                    const pagePromises = [1, 2, 3, 4, 5].map(page =>
                         axios.get(`${BASE_URL}/search/${endpoint}`, {
                             params: {
                                 api_key: API_KEY,
                                 query: cleanQuery,
                                 include_adult: false,
                                 language: 'en-US',
-                                year: yearToUse, // TMDB supports year param for search
+                                year: yearToUse,
                                 page: page
                             }
                         }).then(res => res.data.results).catch(() => [])
@@ -197,7 +165,6 @@ const Search = ({ onOpenModal }) => {
                     const pagesResults = await Promise.all(pagePromises);
                     fetchedResults = pagesResults.flat();
 
-                    // Client-side Filtering
                     if (selectedGenre) {
                         fetchedResults = fetchedResults.filter(item => item.genre_ids && item.genre_ids.includes(parseInt(selectedGenre)));
                     }
@@ -205,34 +172,47 @@ const Search = ({ onOpenModal }) => {
                         fetchedResults = fetchedResults.filter(item => item.media_type === searchType || (searchType === 'movie' ? !item.first_air_date : item.first_air_date));
                     }
 
-                    // Client-side Sorting
-                    fetchedResults.sort((a, b) => {
-                        if (sortBy === 'vote_average.desc') return (b.vote_average || 0) - (a.vote_average || 0);
-                        if (sortBy === 'revenue.desc') {
-                            // Revenue is not always available in search results, might need popularity as proxy or just rely on what we have
-                            // For search results, popularity is often a good proxy for "box office" success if revenue isn't explicit
-                            return (b.popularity || 0) - (a.popularity || 0);
-                        }
-                        // Default: Popularity (and custom score relevance)
-                        const scoreA = calculateScore(a, cleanQuery);
-                        const scoreB = calculateScore(b, cleanQuery);
-                        return scoreB - scoreA;
+                    const fuse = new Fuse(fetchedResults, {
+                        keys: ['title', 'name'],
+                        includeScore: true,
+                        threshold: 0.4,
                     });
 
-                }
-                // --- SCENARIO B: DISCOVER MODE (Server-side filtering) ---
-                else {
-                    // Discover API requires specific type (movie or tv). 'multi' isn't supported directly.
-                    // If 'multi' is selected, we'll default to 'movie' for discover or fetch both?
-                    // Let's fetch based on selection, default to movie if multi.
-                    const typeToDiscover = searchType === 'multi' ? 'movie' : searchType;
+                    const userLang = (localStorage.getItem('jflix_config_language') || 'en-US').split('-')[0];
+                    const lowerQuery = cleanQuery.trim().toLowerCase();
 
+                    fetchedResults = fuse.search(cleanQuery).map(result => {
+                        let { item, score } = result;
+
+                        // 1. Language Penalty
+                        const itemLang = (item.original_language || 'en').toLowerCase();
+                        if (itemLang !== userLang) {
+                            score += 0.5;
+                        }
+
+                        // 2. Year Penalty (< 2000)
+                        const yearStr = item.release_date || item.first_air_date || '';
+                        const year = parseInt(yearStr.split('-')[0]) || 0;
+                        const title = (item.title || item.name || '').toLowerCase();
+                        const isPerfectMatch = title === lowerQuery;
+
+                        if (year > 0 && year < 2000 && !isPerfectMatch) {
+                            score += 0.3;
+                        }
+
+                        return { item, score };
+                    })
+                        .sort((a, b) => a.score - b.score)
+                        .map(r => r.item);
+
+                } else {
+                    const typeToDiscover = searchType === 'multi' ? 'movie' : searchType;
                     const params = {
                         api_key: API_KEY,
                         sort_by: sortBy,
                         include_adult: false,
                         language: 'en-US',
-                        'vote_count.gte': 50 // Filter out junk
+                        'vote_count.gte': 50
                     };
 
                     if (selectedGenre) params.with_genres = selectedGenre;
@@ -241,7 +221,6 @@ const Search = ({ onOpenModal }) => {
                         else params.first_air_date_year = selectedYear;
                     }
 
-                    // Fetch 3 pages
                     const pagePromises = [1, 2, 3].map(page =>
                         axios.get(`${BASE_URL}/discover/${typeToDiscover}`, {
                             params: { ...params, page }
@@ -252,7 +231,6 @@ const Search = ({ onOpenModal }) => {
                     fetchedResults = pagesResults.flat().map(item => ({ ...item, media_type: typeToDiscover }));
                 }
 
-                // Filter out people and items without posters, and remove duplicates
                 const validResults = fetchedResults.filter(i => i.media_type !== 'person' && i.poster_path);
                 const uniqueResults = Array.from(new Map(validResults.map(item => [item.id, item])).values());
 
@@ -267,21 +245,26 @@ const Search = ({ onOpenModal }) => {
 
         const timeoutId = setTimeout(() => {
             performSearch();
-        }, 500);
+        }, 300);
 
         return () => clearTimeout(timeoutId);
     }, [query, searchType, selectedGenre, selectedYear, sortBy]);
 
+
+
     const handleLoadMore = async () => {
+        if (results.length >= 300 || isLoadingMore) return;
         setIsLoadingMore(true);
+
         try {
-            let newResults = [];
+            let fetchedResults = [];
+            const { cleanQuery, detectedYear } = extractEntities(query);
+            const yearToUse = selectedYear || detectedYear;
+
             const pagesToFetch = [nextPage, nextPage + 1, nextPage + 2];
+            let newNextPage = nextPage + 3;
 
             if (query.trim().length > 0) {
-                // Text Search Load More
-                const { cleanQuery, detectedYear } = extractEntities(query);
-                const yearToUse = selectedYear || detectedYear;
                 const endpoint = searchType === 'multi' ? 'multi' : searchType;
 
                 const pagePromises = pagesToFetch.map(page =>
@@ -296,29 +279,50 @@ const Search = ({ onOpenModal }) => {
                         }
                     }).then(res => res.data.results).catch(() => [])
                 );
-
                 const pagesResults = await Promise.all(pagePromises);
-                newResults = pagesResults.flat();
+                fetchedResults = pagesResults.flat();
 
-                // Apply same client-side filters
                 if (selectedGenre) {
-                    newResults = newResults.filter(item => item.genre_ids && item.genre_ids.includes(parseInt(selectedGenre)));
+                    fetchedResults = fetchedResults.filter(item => item.genre_ids && item.genre_ids.includes(parseInt(selectedGenre)));
                 }
                 if (searchType !== 'multi') {
-                    newResults = newResults.filter(item => item.media_type === searchType || (searchType === 'movie' ? !item.first_air_date : item.first_air_date));
+                    fetchedResults = fetchedResults.filter(item => item.media_type === searchType || (searchType === 'movie' ? !item.first_air_date : item.first_air_date));
                 }
 
-                // Apply same sorting
-                newResults.sort((a, b) => {
-                    if (sortBy === 'vote_average.desc') return (b.vote_average || 0) - (a.vote_average || 0);
-                    if (sortBy === 'revenue.desc') return (b.popularity || 0) - (a.popularity || 0);
-                    const scoreA = calculateScore(a, cleanQuery);
-                    const scoreB = calculateScore(b, cleanQuery);
-                    return scoreB - scoreA;
+                const fuse = new Fuse(fetchedResults, {
+                    keys: ['title', 'name'],
+                    includeScore: true,
+                    threshold: 0.4,
                 });
 
+                const userLang = (localStorage.getItem('jflix_config_language') || 'en-US').split('-')[0];
+                const lowerQuery = cleanQuery.trim().toLowerCase();
+
+                fetchedResults = fuse.search(cleanQuery).map(result => {
+                    let { item, score } = result;
+
+                    // 1. Language Penalty
+                    const itemLang = (item.original_language || 'en').toLowerCase();
+                    if (itemLang !== userLang) {
+                        score += 0.5;
+                    }
+
+                    // 2. Year Penalty (< 2000)
+                    const yearStr = item.release_date || item.first_air_date || '';
+                    const year = parseInt(yearStr.split('-')[0]) || 0;
+                    const title = (item.title || item.name || '').toLowerCase();
+                    const isPerfectMatch = title === lowerQuery;
+
+                    if (year > 0 && year < 2000 && !isPerfectMatch) {
+                        score += 0.3;
+                    }
+
+                    return { item, score };
+                })
+                    .sort((a, b) => a.score - b.score)
+                    .map(r => r.item);
+
             } else {
-                // Discover Mode Load More
                 const typeToDiscover = searchType === 'multi' ? 'movie' : searchType;
                 const params = {
                     api_key: API_KEY,
@@ -327,6 +331,7 @@ const Search = ({ onOpenModal }) => {
                     language: 'en-US',
                     'vote_count.gte': 50
                 };
+
                 if (selectedGenre) params.with_genres = selectedGenre;
                 if (selectedYear) {
                     if (typeToDiscover === 'movie') params.primary_release_year = selectedYear;
@@ -340,18 +345,21 @@ const Search = ({ onOpenModal }) => {
                 );
 
                 const pagesResults = await Promise.all(pagePromises);
-                newResults = pagesResults.flat().map(item => ({ ...item, media_type: typeToDiscover }));
+                fetchedResults = pagesResults.flat().map(item => ({ ...item, media_type: typeToDiscover }));
             }
 
-            const validNewResults = newResults.filter(i => i.media_type !== 'person' && i.poster_path);
+            const validResults = fetchedResults.filter(i => i.media_type !== 'person' && i.poster_path);
 
             setResults(prev => {
-                const combined = [...prev, ...validNewResults];
-                // Remove duplicates
-                return Array.from(new Map(combined.map(item => [item.id, item])).values());
+                const combined = [...prev, ...validResults];
+                const unique = Array.from(new Map(combined.map(item => [item.id, item])).values());
+                if (unique.length > 300) {
+                    return unique.slice(0, 300);
+                }
+                return unique;
             });
 
-            setNextPage(prev => prev + 3);
+            setNextPage(newNextPage);
 
         } catch (error) {
             console.error("Load More Error:", error);
@@ -504,25 +512,26 @@ const Search = ({ onOpenModal }) => {
                         </div>
 
                         {/* LOAD MORE BUTTON */}
-                        {results.length < 360 && (
-                            <div className="flex justify-center mt-12">
+                        {results.length < 300 && results.length > 0 && (
+                            <div className="flex justify-center mt-8 pb-8">
                                 <button
                                     onClick={handleLoadMore}
                                     disabled={isLoadingMore}
-                                    className="flex items-center gap-2 px-6 py-3 bg-transparent hover:bg-white/10 text-white rounded-md font-medium transition-all disabled:opacity-50 disabled:cursor-not-allowed"
+                                    className="flex flex-col items-center gap-1 px-6 py-2 rounded-lg text-gray-300 hover:text-white transition-all duration-300 bg-transparent hover:bg-white/10 group"
                                 >
+                                    <span className="text-sm font-medium uppercase tracking-wider">More Results</span>
                                     {isLoadingMore ? (
-                                        <>
-                                            <div className="animate-spin h-4 w-4 border-2 border-white border-t-transparent rounded-full"></div>
-                                            Loading...
-                                        </>
+                                        <div className="w-5 h-5 border-2 border-gray-400 border-t-white rounded-full animate-spin"></div>
                                     ) : (
-                                        <>
-                                            More Results
-                                            <svg xmlns="http://www.w3.org/2000/svg" className="h-5 w-5" viewBox="0 0 20 20" fill="currentColor">
-                                                <path fillRule="evenodd" d="M5.293 7.293a1 1 0 011.414 0L10 10.586l3.293-3.293a1 1 0 111.414 1.414l-4 4a1 1 0 01-1.414 0l-4-4a1 1 0 010-1.414z" clipRule="evenodd" />
-                                            </svg>
-                                        </>
+                                        <svg
+                                            xmlns="http://www.w3.org/2000/svg"
+                                            className="h-6 w-6 transform group-hover:translate-y-1 transition-transform duration-300"
+                                            fill="none"
+                                            viewBox="0 0 24 24"
+                                            stroke="currentColor"
+                                        >
+                                            <path strokeLinecap="round" strokeLinejoin="round" strokeWidth={2} d="M19 9l-7 7-7-7" />
+                                        </svg>
                                     )}
                                 </button>
                             </div>

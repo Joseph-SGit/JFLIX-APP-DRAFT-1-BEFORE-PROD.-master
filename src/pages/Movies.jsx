@@ -2,11 +2,7 @@ import React, { useEffect, useState, useRef, useLayoutEffect } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import axios from 'axios';
 
-// --- CONFIG ---
-const API_KEY = import.meta.env.VITE_TMDB_API_KEY;
-const BASE_URL = import.meta.env.VITE_TMDB_BASE_URL;
-const IMG_URL = import.meta.env.VITE_IMAGE_BASE_URL;
-const IMG_URL_SMALL = "https://image.tmdb.org/t/p/w500";
+import { API_KEY, BASE_URL, IMG_URL, IMG_URL_SMALL } from '../utils/config';
 
 const globalStyles = `
   .scrollbar-hide::-webkit-scrollbar { display: none; }
@@ -38,7 +34,7 @@ const NavLink = ({ to, label }) => {
     );
 };
 
-const Row = ({ title, fetchUrl, onMovieClick }) => {
+const Row = ({ title, fetchUrl, onMovieClick, randomize = false }) => {
     const [movies, setMovies] = useState([]);
     const rowRef = useRef(null);
     const hasScrolledRef = useRef(false);
@@ -47,23 +43,23 @@ const Row = ({ title, fetchUrl, onMovieClick }) => {
         let isActive = true;
         const fetchData = async () => {
             try {
-                const getUrl = (u, p) => {
-                    if (u.includes('page=')) return u.replace(/page=\d+/, `page=${p}`);
-                    return u.includes('?') ? `${u}&page=${p}` : `${u}?page=${p}`;
-                };
+                let url = fetchUrl;
+                if (randomize) {
+                    const { getStableRandomPage } = await import('../utils/randomSession');
+                    const uniqueKey = `${fetchUrl}_${title}`;
+                    const randomPage = getStableRandomPage(uniqueKey, 5) + 1; // 1 to 6 (offset logic different here)
+                    // Actually previously was 1 to 5. Let's keep 1 to 5.
+                    // getStableRandomPage(key, 5) returns 1..5. Correct.
 
-                const [req1, req2] = await Promise.all([
-                    axios.get(getUrl(fetchUrl, 1)),
-                    axios.get(getUrl(fetchUrl, 2))
-                ]);
-
+                    if (url.includes('page=')) {
+                        url = url.replace(/page=\d+/, `page=${randomPage}`);
+                    } else {
+                        url += url.includes('?') ? `&page=${randomPage}` : `?page=${randomPage}`;
+                    }
+                }
+                const request = await axios.get(url);
                 if (isActive) {
-                    const r1 = req1.data.results || [];
-                    const r2 = req2.data.results || [];
-                    const valid = [...r1, ...r2]
-                        .filter(movie => movie.poster_path)
-                        .slice(0, 30);
-
+                    const valid = request.data.results.filter(movie => movie.poster_path);
                     if (valid.length > 0) {
                         const lastItem = valid[valid.length - 1];
                         const loopList = [lastItem, ...valid, ...valid];
@@ -272,14 +268,14 @@ const Movies = ({ onOpenModal }) => {
             </div>
 
             <div className="pb-10 -mt-16 relative z-20">
-                <Row title="Popular Movies" fetchUrl={requests.popular} onMovieClick={onOpenModal} />
-                <Row title="Top Rated" fetchUrl={requests.topRated} onMovieClick={onOpenModal} />
+                <Row title="Popular Movies" fetchUrl={requests.popular} onMovieClick={onOpenModal} randomize={true} />
+                <Row title="Top Rated" fetchUrl={requests.topRated} onMovieClick={onOpenModal} randomize={true} />
                 <Row title="New Releases" fetchUrl={requests.upcoming} onMovieClick={onOpenModal} />
-                <Row title="Action Thrillers" fetchUrl={requests.action} onMovieClick={onOpenModal} />
-                <Row title="Comedies" fetchUrl={requests.comedy} onMovieClick={onOpenModal} />
-                <Row title="Scary Movies" fetchUrl={requests.horror} onMovieClick={onOpenModal} />
-                <Row title="Romantic Favorites" fetchUrl={requests.romance} onMovieClick={onOpenModal} />
-                <Row title="Documentaries" fetchUrl={requests.documentary} onMovieClick={onOpenModal} />
+                <Row title="Action Thrillers" fetchUrl={requests.action} onMovieClick={onOpenModal} randomize={true} />
+                <Row title="Comedies" fetchUrl={requests.comedy} onMovieClick={onOpenModal} randomize={true} />
+                <Row title="Scary Movies" fetchUrl={requests.horror} onMovieClick={onOpenModal} randomize={true} />
+                <Row title="Romantic Favorites" fetchUrl={requests.romance} onMovieClick={onOpenModal} randomize={true} />
+                <Row title="Documentaries" fetchUrl={requests.documentary} onMovieClick={onOpenModal} randomize={true} />
             </div>
         </div>
     );

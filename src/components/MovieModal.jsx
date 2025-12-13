@@ -1,13 +1,12 @@
 import React, { useEffect, useState, useRef } from 'react';
+import { createPortal } from 'react-dom';
 import axios from 'axios';
 import { useNavigate } from 'react-router-dom';
 import { addLikedMovie, removeLikedMovie, isMovieLiked } from '../utils/recommendations';
+import { playNotificationSound } from '../utils/sound';
+import { FaBell, FaRegBell } from 'react-icons/fa';
 
-// --- CONFIG ---
-const API_KEY = import.meta.env.VITE_TMDB_API_KEY;
-const BASE_URL = import.meta.env.VITE_TMDB_BASE_URL;
-const IMG_URL = import.meta.env.VITE_IMAGE_BASE_URL;
-const IMG_URL_SMALL = "https://image.tmdb.org/t/p/w500";
+import { API_KEY, BASE_URL, IMG_URL, IMG_URL_SMALL } from '../utils/config';
 
 const MovieModal = ({ movie, onClose }) => {
     const navigate = useNavigate();
@@ -27,7 +26,27 @@ const MovieModal = ({ movie, onClose }) => {
     const [availableSeasons, setAvailableSeasons] = useState([]);
     const [isInList, setIsInList] = useState(false);
     const [logoOpacity, setLogoOpacity] = useState(1);
+    const [isHovering, setIsHovering] = useState(false);
     const [similarLogos, setSimilarLogos] = useState({});
+    const [reminders, setReminders] = useState({});
+    const [selectedSeasonDetails, setSelectedSeasonDetails] = useState(null);
+
+    useEffect(() => {
+        const loadedReminders = JSON.parse(localStorage.getItem('jflix_reminders')) || {};
+        setReminders(loadedReminders);
+    }, []);
+
+    const toggleItemReminder = (itemId) => {
+        playNotificationSound(); // Play sound
+        const newReminders = { ...reminders };
+        if (newReminders[itemId]) {
+            delete newReminders[itemId];
+        } else {
+            newReminders[itemId] = true;
+        }
+        setReminders(newReminders);
+        localStorage.setItem('jflix_reminders', JSON.stringify(newReminders));
+    };
 
     const [keywords, setKeywords] = useState([]);
     const [isLiked, setIsLiked] = useState(false);
@@ -48,8 +67,16 @@ const MovieModal = ({ movie, onClose }) => {
 
     // Trigger Animation on Mount
     useEffect(() => {
+        console.log('MovieModal mounted');
         requestAnimationFrame(() => setIsVisible(true));
     }, []);
+
+    const [alertMessage, setAlertMessage] = useState(null);
+
+    const showThemedAlert = (msg) => {
+        setAlertMessage(msg);
+        setTimeout(() => setAlertMessage(null), 3000);
+    };
 
     const mediaType = currentMovie.media_type || (currentMovie.first_air_date ? 'tv' : 'movie');
 
@@ -149,48 +176,15 @@ const MovieModal = ({ movie, onClose }) => {
                 setDetails(detailRes.data);
                 setCast(detailRes.data.credits.cast.slice(0, 4));
 
-                // Smart Recommendations - simplified approach
+                // Advanced Recommendations
                 const fetchSmartRecommendations = async (baseDetails) => {
+                    // Import dynamically to avoid top-level load if not needed
+                    const { getAdvancedRecommendations } = await import('../utils/advancedRecommendations');
+
                     try {
-                        const keywordRes = await axios.get(`${BASE_URL}/${mediaType}/${baseDetails.id}/keywords`, {
-                            params: { api_key: API_KEY }
-                        });
-                        const kws = keywordRes.data.keywords || keywordRes.data.results || [];
-                        setKeywords(kws);
-                        const keywordIds = kws.map(k => k.id).join('|');
-                        const genreIds = baseDetails.genres.map(g => g.id).join('|');
+                        const topPicks = await getAdvancedRecommendations(baseDetails.id, mediaType);
 
-                        const discoverRes = await axios.get(`${BASE_URL}/discover/${mediaType}`, {
-                            params: {
-                                api_key: API_KEY,
-                                with_genres: genreIds,
-                                with_keywords: keywordIds,
-                                sort_by: 'popularity.desc',
-                                'vote_count.gte': 200
-                            }
-                        });
-
-                        let candidates = discoverRes.data.results.filter(i =>
-                            i.id !== baseDetails.id && i.backdrop_path
-                        );
-
-                        candidates = candidates.map(item => {
-                            let score = 0;
-                            const itemGenres = item.genre_ids || [];
-                            const sharedGenres = itemGenres.filter(id =>
-                                baseDetails.genres.some(g => g.id === id)
-                            ).length;
-                            score += (sharedGenres / (baseDetails.genres.length || 1)) * 15;
-                            score += 35; // Keyword similarity (simplified)
-                            score += (item.vote_average || 0) * 3; // Quality (30%)
-                            const popScore = Math.min((item.popularity || 0) / 100, 1) * 10;
-                            score += popScore; // Popularity (10%)
-                            return { ...item, finalScore: score };
-                        });
-
-                        candidates.sort((a, b) => b.finalScore - a.finalScore);
-                        const topPicks = candidates.slice(0, 27);
-
+                        // Logos are not fetched in utility (kept lean), so fetch logos for top picks here
                         const picksWithLogos = await Promise.all(topPicks.map(async (item) => {
                             try {
                                 const itemType = item.media_type || (item.first_air_date ? 'tv' : 'movie');
@@ -208,51 +202,26 @@ const MovieModal = ({ movie, onClose }) => {
 
                         setSimilar(picksWithLogos);
 
-                        // Store logos in map format for compatibility
                         const logosMap = {};
                         picksWithLogos.forEach(item => {
                             logosMap[item.id] = item.logo_path;
                         });
                         setSimilarLogos(logosMap);
+
                     } catch (e) {
-                        console.error("Error fetching recommendations:", e);
-                        // Fallback to similar API
-                        try {
-                            const similarItems = (detailRes.data.similar?.results || []).slice(0, 27);
-                            if (similarItems.length > 0) {
-                                setSimilar(similarItems);
-                                const logoPromises = similarItems.map(async (item) => {
-                                    try {
-                                        const itemType = item.media_type || (item.first_air_date ? 'tv' : 'movie');
-                                        const imgRes = await axios.get(`${BASE_URL}/${itemType}/${item.id}/images`, {
-                                            params: { api_key: API_KEY, include_image_language: 'en,null' }
-                                        });
-                                        const logo = imgRes.data.logos.find(l =>
-                                            l.file_path && l.file_path.endsWith('.png')
-                                        );
-                                        return { id: item.id, logo: logo ? logo.file_path : null };
-                                    } catch (e) {
-                                        return { id: item.id, logo: null };
-                                    }
-                                });
-                                const logosData = await Promise.all(logoPromises);
-                                const logosMap = {};
-                                logosData.forEach(({ id, logo }) => {
-                                    logosMap[id] = logo;
-                                });
-                                setSimilarLogos(logosMap);
-                            }
-                        } catch (fallbackError) {
-                            console.error("Fallback failed:", fallbackError);
-                            setSimilar([]);
-                        }
+                        console.error("Advanced Recs Failed", e);
+                        setSimilar([]);
                     }
                 };
 
                 fetchSmartRecommendations(detailRes.data);
 
                 if (detailRes.data.seasons) {
-                    setAvailableSeasons(detailRes.data.seasons.filter(s => s.season_number > 0));
+                    const seasons = detailRes.data.seasons.filter(s => s.season_number > 0);
+                    setAvailableSeasons(seasons);
+                    if (seasons.length > 0) {
+                        setSelectedSeasonDetails(seasons[0]);
+                    }
                 }
 
                 const logos = detailRes.data.images.logos.filter(l => l.iso_639_1 === 'en');
@@ -330,10 +299,7 @@ const MovieModal = ({ movie, onClose }) => {
                             }
                         },
                         'onStateChange': (event) => {
-                            if (event.data === 0) {
-                                setShowVideo(false);
-                                setLogoOpacity(1);
-                            }
+                            if (event.data === 0) setShowVideo(false);
                         },
                         'onError': () => setShowVideo(false)
                     }
@@ -354,9 +320,17 @@ const MovieModal = ({ movie, onClose }) => {
     };
 
     const handleSeasonChange = (e) => {
-        const newSeason = parseInt(e.target.value);
-        setSelectedSeason(newSeason);
-        fetchEpisodes(newSeason);
+        const newSeasonNumber = parseInt(e.target.value);
+        const seasonDetails = availableSeasons.find(s => s.season_number === newSeasonNumber);
+
+        setSelectedSeason(newSeasonNumber);
+        setSelectedSeasonDetails(seasonDetails);
+
+        if (seasonDetails && new Date(seasonDetails.air_date) <= new Date()) {
+            fetchEpisodes(newSeasonNumber);
+        } else {
+            setEpisodes([]); // Clear episodes if season is not released
+        }
     };
 
     const toggleMute = () => {
@@ -430,6 +404,96 @@ const MovieModal = ({ movie, onClose }) => {
         return ratingDescriptions[rating] || rating;
     };
 
+    const renderEpisodesContent = () => {
+        if (episodes && episodes.length > 0) {
+            return (
+                <div className="pr-4">
+                    {episodes.map((ep, index) => {
+                        const isReleased = new Date(ep.air_date) <= new Date();
+                        return (
+                            <div
+                                key={ep.id}
+                                className="flex items-center gap-4 p-3 cursor-pointer rounded-md transition-colors duration-200 group hover:bg-neutral-800 border-b border-gray-700"
+                                onClick={() => isReleased && handleEpisodeClick(ep.episode_number)}
+                            >
+                                <span className="text-xl text-gray-400 font-semibold">{index + 1}</span>
+                                <div className="flex-shrink-0 w-36 h-20 relative overflow-hidden rounded-md bg-gray-900">
+                                    {isReleased ? (
+                                        <>
+                                            <img
+                                                src={ep.still_path ? `${IMG_URL_SMALL}${ep.still_path}` : '/placeholder.png'}
+                                                alt={ep.name}
+                                                className="w-full h-full object-cover"
+                                            />
+                                            <div className="absolute inset-0 bg-black/40 flex items-center justify-center opacity-0 group-hover:opacity-100 transition-opacity duration-200">
+                                                <svg xmlns="http://www.w3.org/2000/svg" className="h-12 w-12 text-white fill-current" viewBox="0 0 24 24">
+                                                    <path d="M8 5v14l11-7z" />
+                                                </svg>
+                                            </div>
+                                        </>
+                                    ) : (
+                                        <div className="w-full h-full flex items-center justify-center bg-gray-800 text-gray-500 text-xs font-medium">
+                                            Unavailable
+                                        </div>
+                                    )}
+                                </div>
+                                <div className="flex-grow">
+                                    <div className="flex justify-between items-baseline">
+                                        <h5 className="text-sm font-bold truncate">{ep.name}</h5>
+                                        <span className="text-xs text-gray-400">{ep.runtime ? `${ep.runtime}m` : ''}</span>
+                                    </div>
+                                    <p className="text-xs text-gray-400 mt-1 line-clamp-2">{ep.overview}</p>
+                                    {!isReleased && (
+                                        <div className="mt-2 flex items-center gap-2 text-xs text-blue-600">
+                                            <span>Coming in {new Date(ep.air_date).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: '2-digit' })}</span>
+                                            <button
+                                                className={`ml-auto flex items-center gap-2 text-xs pr-2 ${reminders[ep.id] ? 'text-white' : 'text-gray-400 hover:text-white'}`}
+                                                onClick={(e) => {
+                                                    e.stopPropagation();
+                                                    toggleItemReminder(ep.id);
+                                                    if (!reminders[ep.id]) {
+                                                        showThemedAlert(`We'll notify you when the season/episode of ${currentMovie.name || currentMovie.title} is released.`);
+                                                    }
+                                                }}
+                                            >
+                                                {reminders[ep.id] ? <FaBell /> : <FaRegBell />}
+                                            </button>
+                                        </div>
+                                    )}
+                                </div>
+                            </div>
+                        );
+                    })}
+                </div>
+            );
+        }
+
+        if (selectedSeasonDetails && new Date(selectedSeasonDetails.air_date) > new Date()) {
+            return (
+                <div className="unreleased-season-info text-center py-10">
+                    <p className="text-blue-600">Coming in {new Date(selectedSeasonDetails.air_date).toLocaleDateString('en-GB', { day: '2-digit', month: '2-digit', year: '2-digit' })}</p>
+                    <button
+                        onClick={() => {
+                            toggleItemReminder(selectedSeasonDetails.id);
+                            if (!reminders[selectedSeasonDetails.id]) {
+                                showThemedAlert(`We'll notify you when the season/episode of ${currentMovie.name || currentMovie.title} is released.`);
+                            }
+                        }}
+                        className="reminder-button text-white mt-2"
+                    >
+                        {reminders[selectedSeasonDetails.id] ? <FaBell style={{ fontSize: '24px' }} /> : <FaRegBell style={{ fontSize: '24px' }} />}
+                    </button>
+                </div>
+            );
+        }
+
+        return (
+            <div className="text-center py-10 text-gray-400">
+                <p>No episodes found for this season.</p>
+            </div>
+        );
+    };
+
     return (
         <div className="fixed inset-0 z-[100] flex items-start justify-center overflow-y-auto pt-10 pb-10 bg-black/70 backdrop-blur-sm no-scrollbar">
             <style>{`
@@ -439,6 +503,16 @@ const MovieModal = ({ movie, onClose }) => {
         .no-scrollbar::-webkit-scrollbar { display: none; }
         .no-scrollbar { -ms-overflow-style: none; scrollbar-width: none; }
       `}</style>
+
+
+            {/* ALERT TOAST */}
+            {alertMessage && createPortal(
+                <div className="fixed top-6 left-1/2 transform -translate-x-1/2 z-[9999] flex items-center gap-3 px-6 py-3 rounded-lg bg-black border border-blue-900 shadow-[0_0_15px_rgba(30,58,138,0.5)] transition-all duration-300">
+                    <FaBell className="text-blue-600 text-xl" />
+                    <span className="text-white font-medium text-sm">{alertMessage}</span>
+                </div>,
+                document.body
+            )}
 
             <div className="absolute inset-0" onClick={onClose}></div>
 
@@ -452,23 +526,24 @@ const MovieModal = ({ movie, onClose }) => {
                 </button>
 
                 <div
-                    className="relative h-[480px] w-full bg-black overflow-hidden"
-                    onMouseEnter={() => { if (showVideo) setLogoOpacity(1); }}
-                    onMouseLeave={() => { if (showVideo) setLogoOpacity(0); }}
+                    className="relative h-[480px] w-full bg-black overflow-hidden group"
+                    onMouseEnter={() => setIsHovering(true)}
+                    onMouseLeave={() => setIsHovering(false)}
                 >
                     <div className="absolute inset-0 bg-gradient-to-t from-[#181818] via-transparent to-transparent z-10"></div>
 
                     {showVideo && videoKey ? (
-                        <div className="w-full h-full relative pointer-events-none">
+                        <div className="w-full h-full relative">
                             <iframe
                                 id={`youtube-player-${currentMovie.id}`}
-                                className="w-full h-[130%] -mt-[5%] object-cover transform scale-110"
+                                className="w-full h-[130%] -mt-[5%] object-cover transform scale-110 pointer-events-none"
                                 src={`https://www.youtube.com/embed/${videoKey}?autoplay=1&controls=0&showinfo=0&rel=0&modestbranding=1&enablejsapi=1`}
                                 title="Trailer"
                                 frameBorder="0"
                                 allow="autoplay; encrypted-media"
                                 allowFullScreen
                             ></iframe>
+                            <div className="absolute inset-0 w-full h-full"></div>
                         </div>
                     ) : (
                         <img
@@ -483,13 +558,11 @@ const MovieModal = ({ movie, onClose }) => {
                             <img
                                 src={`${IMG_URL_SMALL}${logoPath}`}
                                 alt="Logo"
-                                className="h-16 md:h-24 object-contain mb-4 origin-left transition-opacity duration-500"
-                                style={{ opacity: logoOpacity }}
+                                className={`h-16 md:h-24 object-contain mb-4 origin-left transition-opacity duration-500 ${showVideo && !isHovering ? 'opacity-0' : 'opacity-100'}`}
                             />
                         ) : (
                             <h1
-                                className="text-3xl font-bold mb-4 transition-opacity duration-500"
-                                style={{ opacity: logoOpacity }}
+                                className={`text-3xl font-bold mb-4 transition-opacity duration-500 ${showVideo && !isHovering ? 'opacity-0' : 'opacity-100'}`}
                             >
                                 {details.title || details.name}
                             </h1>
@@ -527,7 +600,7 @@ const MovieModal = ({ movie, onClose }) => {
                     <div className="grid grid-cols-1 md:grid-cols-[2fr_1fr] gap-8 mb-8">
                         <div>
                             <div className="flex items-center gap-3 text-sm font-bold mb-4 text-gray-300">
-                                <span className="text-green-400">{(details.vote_average * 10).toFixed(0)}% Match</span>
+                                <span className="text-green-400">{details.vote_average?.toFixed(1)} Rated</span>
                                 <span>{details.release_date?.split('-')[0] || details.first_air_date?.split('-')[0]}</span>
                                 <span className="border border-gray-500 px-1 text-[10px] rounded">HD</span>
                                 <span>{getDuration()}</span>
@@ -561,25 +634,7 @@ const MovieModal = ({ movie, onClose }) => {
                                 ) : (<span className="text-gray-400 text-sm font-medium">Season 1</span>)}
                             </div>
                             <div className="space-y-1 w-full">
-                                {episodes.length > 0 ? (
-                                    episodes.map((ep) => (
-                                        <div key={ep.id} onClick={() => handleEpisodeClick(ep.episode_number)} className="flex gap-4 p-4 hover:bg-[#333] rounded border-b border-gray-800 last:border-none transition group cursor-pointer">
-                                            <span className="text-lg text-gray-400 font-light self-center w-6 flex-shrink-0">{ep.episode_number}</span>
-                                            <div className="relative w-36 aspect-video flex-shrink-0 rounded overflow-hidden bg-black">
-                                                {ep.still_path ? <img src={`${IMG_URL_SMALL}${ep.still_path}`} alt={ep.name} className="w-full h-full object-cover" /> : <div className="w-full h-full flex items-center justify-center text-gray-500 text-xs font-medium bg-black">Unreleased</div>}
-                                                {ep.still_path && (<div className="absolute inset-0 bg-black/30 flex items-center justify-center opacity-0 group-hover:opacity-100 transition"><div className="w-8 h-8 bg-white/20 rounded-full flex items-center justify-center border border-white"><svg className="w-4 h-4 text-white fill-current ml-0.5" viewBox="0 0 24 24"><path d="M8 5v14l11-7z" /></svg></div></div>)}
-                                            </div>
-                                            <div className="flex-1 flex flex-col justify-center">
-                                                <div className="flex justify-between items-center mb-1"><h4 className="font-bold text-sm text-white">{ep.name}</h4><span className="text-xs text-gray-400">{ep.runtime ? `${ep.runtime}m` : ''}</span></div>
-                                                <p className="text-gray-400 text-xs line-clamp-2">{ep.overview}</p>
-                                            </div>
-                                        </div>
-                                    ))
-                                ) : (
-                                    <div className="text-center py-10 text-gray-400">
-                                        <p>This season has not been released yet.</p>
-                                    </div>
-                                )}
+                                {renderEpisodesContent()}
                             </div>
                         </div>
                     )}
@@ -629,7 +684,7 @@ const MovieModal = ({ movie, onClose }) => {
                                             <div
                                                 key={item.id}
                                                 onClick={() => switchMovie(item)}
-                                                className="bg-[#2f2f2f] rounded overflow-hidden cursor-pointer group relative aspect-.video overflow-hidden"
+                                                className="bg-[#2f2f2f] rounded overflow-hidden cursor-pointer group relative aspect-video overflow-hidden"
                                             >
                                                 {item.backdrop_path ? (
                                                     <img src={`${IMG_URL_SMALL}${item.backdrop_path}`} alt={item.title || item.name} className="w-full h-full object-cover" />

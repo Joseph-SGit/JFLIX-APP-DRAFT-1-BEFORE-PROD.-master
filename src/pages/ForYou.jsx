@@ -1,12 +1,9 @@
-import React, { useEffect, useState, useRef, useLayoutEffect } from 'react';
+import React, { useState, useEffect, useRef, useLayoutEffect } from 'react';
 import { Link, useNavigate, useLocation } from 'react-router-dom';
 import axios from 'axios';
+import ConfigureModal from '../components/ConfigureModal';
 
-// --- CONFIG ---
-const API_KEY = import.meta.env.VITE_TMDB_API_KEY;
-const BASE_URL = import.meta.env.VITE_TMDB_BASE_URL;
-const IMG_URL = import.meta.env.VITE_IMAGE_BASE_URL;
-const IMG_URL_SMALL = "https://image.tmdb.org/t/p/w500";
+import { API_KEY, BASE_URL, IMG_URL, IMG_URL_SMALL } from '../utils/config';
 
 const globalStyles = `
   .scrollbar-hide::-webkit-scrollbar { display: none; }
@@ -170,6 +167,10 @@ const ForYou = ({ onOpenModal }) => {
     const [isScrolled, setIsScrolled] = useState(false);
     const [trendingContent, setTrendingContent] = useState([]);
     const [currentIndex, setCurrentIndex] = useState(0);
+    const [showConfig, setShowConfig] = useState(false);
+    const [configVersion, setConfigVersion] = useState(0);
+
+    const getLang = () => localStorage.getItem('jflix_config_language') || 'en-US';
 
     useEffect(() => {
         const styleSheet = document.createElement("style");
@@ -204,7 +205,7 @@ const ForYou = ({ onOpenModal }) => {
                                 'vote_count.gte': 1000,
                                 'vote_average.gte': 7.5,
                                 page: 1,
-                                language: 'en-US'
+                                language: getLang()
                             }
                         });
                         heroItems = response.data.results.slice(0, 6);
@@ -214,7 +215,7 @@ const ForYou = ({ onOpenModal }) => {
                 // Fallback to trending if no liked movies
                 if (heroItems.length === 0) {
                     const response = await axios.get(`${BASE_URL}/trending/movie/day`, {
-                        params: { api_key: API_KEY, language: 'en-US' }
+                        params: { api_key: API_KEY, language: getLang() }
                     });
                     // Filter for high-quality content
                     const highRatedItems = response.data.results.filter(item => item.vote_average >= 7.0);
@@ -237,7 +238,7 @@ const ForYou = ({ onOpenModal }) => {
                 // Ultimate fallback
                 try {
                     const response = await axios.get(`${BASE_URL}/trending/movie/day`, {
-                        params: { api_key: API_KEY, language: 'en-US' }
+                        params: { api_key: API_KEY, language: getLang() }
                     });
                     // Filter for high-quality content
                     const highRatedItems = response.data.results.filter(item => item.vote_average >= 7.0);
@@ -253,7 +254,7 @@ const ForYou = ({ onOpenModal }) => {
             window.removeEventListener('scroll', handleScroll);
             document.head.removeChild(styleSheet);
         };
-    }, [activeProfile]);
+    }, [activeProfile, configVersion]);
 
     useEffect(() => {
         if (trendingContent.length === 0) return;
@@ -333,8 +334,12 @@ const ForYou = ({ onOpenModal }) => {
 
                 // Generate rows for each top genre
                 const rows = [];
+                const { getStableRandomPage } = await import('../utils/randomSession');
+
                 for (const [genreId, count] of sortedGenres) {
                     const genreName = genreMap[genreId] || `Genre ${genreId}`;
+                    const uniqueKey = `foryou_genre_${genreId}`;
+                    const randomPage = getStableRandomPage(uniqueKey, 5);
 
                     try {
                         const response = await axios.get(`${BASE_URL}/discover/movie`, {
@@ -344,8 +349,8 @@ const ForYou = ({ onOpenModal }) => {
                                 sort_by: 'popularity.desc',
                                 'vote_average.gte': 6,
                                 'vote_count.gte': 100,
-                                page: 1,
-                                language: 'en-US'
+                                page: randomPage,
+                                language: getLang()
                             }
                         });
 
@@ -374,7 +379,7 @@ const ForYou = ({ onOpenModal }) => {
         };
 
         fetchRecommendations();
-    }, [activeProfile]);
+    }, [activeProfile, configVersion]);
 
     const requests = {
         trendingTV: `${BASE_URL}/trending/tv/week?api_key=${API_KEY}&language=en-US`,
@@ -402,6 +407,12 @@ const ForYou = ({ onOpenModal }) => {
                     </nav>
                 </div>
                 <div className="flex items-center gap-6">
+                    <button onClick={() => setShowConfig(true)} className="text-white hover:text-gray-300 transition" title="Configure Recommendations">
+                        <svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M10.325 4.317c.426-1.756 2.924-1.756 3.35 0a1.724 1.724 0 002.573 1.066c1.543-.94 3.31.826 2.37 2.37a1.724 1.724 0 001.065 2.572c1.756.426 1.756 2.924 0 3.35a1.724 1.724 0 00-1.066 2.573c.94 1.543-.826 3.31-2.37 2.37a1.724 1.724 0 00-2.572 1.065c-.426 1.756-2.924 1.756-3.35 0a1.724 1.724 0 00-2.573-1.066c-1.543.94-3.31-.826-2.37-2.37a1.724 1.724 0 00-1.065-2.572c-1.756-.426-1.756-2.924 0-3.35a1.724 1.724 0 001.066-2.573c-.94-1.543.826-3.31 2.37-2.37.996.608 2.296.07 2.572-1.065z" />
+                            <path strokeLinecap="round" strokeLinejoin="round" d="M15 12a3 3 0 11-6 0 3 3 0 016 0z" />
+                        </svg>
+                    </button>
                     <button onClick={() => navigate('/search')} className="text-white hover:text-gray-300 transition"><svg xmlns="http://www.w3.org/2000/svg" className="h-6 w-6" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2.5}><path strokeLinecap="round" strokeLinejoin="round" d="M21 21l-6-6m2-5a7 7 0 11-14 0 7 7 0 0114 0z" /></svg></button>
                     <div onClick={() => navigate('/profiles')} className="w-8 h-8 rounded overflow-hidden cursor-pointer border border-transparent hover:border-white transition">
                         {activeProfile ? <MiniFaceIcon gradient={activeProfile.gradient} /> : <div className="w-full h-full bg-gray-500"></div>}
@@ -465,6 +476,14 @@ const ForYou = ({ onOpenModal }) => {
                     </div>
                 )}
             </div>
+
+            {/* MODAL */}
+            <ConfigureModal
+                isOpen={showConfig}
+                onClose={() => setShowConfig(false)}
+                profileId={activeProfile?.id}
+                onSave={() => setConfigVersion(v => v + 1)}
+            />
 
         </div>
     );

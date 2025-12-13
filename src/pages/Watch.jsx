@@ -2,8 +2,7 @@ import React, { useState, useMemo, useEffect, useRef } from 'react';
 import { useParams, useNavigate, useLocation } from 'react-router-dom';
 import axios from 'axios';
 
-const API_KEY = import.meta.env.VITE_TMDB_API_KEY;
-const BASE_URL = import.meta.env.VITE_TMDB_BASE_URL;
+import { API_KEY, BASE_URL } from '../utils/config';
 
 const Watch = () => {
     const { id } = useParams();
@@ -222,7 +221,7 @@ const Watch = () => {
             {/* Positions a black box to cover the VIDSRC logo in the player controls - Hidden on Backup Server */}
             {server !== 'server5' && (
                 <div
-                    className={`absolute bottom-[13px] ${isTvShow ? 'left-[196px]' : 'left-[209px]'} w-[80px] h-[24px] bg-black z-50 flex items-center justify-center pointer-events-auto`}
+                    className={`absolute bottom-[13px] ${isTvShow ? 'left-[196px]' : 'left-[230px]'} w-[80px] h-[24px] bg-black z-50 flex items-center justify-center pointer-events-auto`}
                 >
                     <span className="text-blue-600 font-bold tracking-tighter uppercase text-sm">JFLIX</span>
                 </div>

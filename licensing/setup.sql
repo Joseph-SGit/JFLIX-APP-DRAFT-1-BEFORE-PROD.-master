@@ -1,0 +1,6 @@
+CREATE TABLE licenses (
+    id INT AUTO_INCREMENT PRIMARY KEY,
+    license_key VARCHAR(255) NOT NULL UNIQUE,
+    is_claimed BOOLEAN DEFAULT 0,
+    claimed_at TIMESTAMP NULL
+);
